@@ -1859,82 +1859,79 @@ bot.on('message', async function(event) {
             if (await isModuleEnabledInChannel(to,"imdb")) {
                 if (!channels[to].running){
                     channels[to].running = true;
-                    let imdbquery = message;
-                    let title = "";
-                    if (message.match(/\s-/)){
-                        title = message.slice(message.match(/\.imdb\s/).index+6, message.match(/\s-/).index).trim().toLocaleLowerCase('en-us').normalize("NFD").replace(/[\u0300-\u036f]/g, "");
-                    } else {
-                        title = message.slice(message.match(/\.imdb\s.+$/).index+6).trim().toLocaleLowerCase('en-us').normalize("NFD").replace(/[\u0300-\u036f]/g, "");
-                    }
-                    imdbquery = "https://www.imdb.com/search/title/?title=" + title.replaceAll(" ","+");
-                    if (message.match(/-m/)) {
-                        imdbquery += "&title_type=feature";
-                    }
-                    if (message.match(/-tv/)) {
-                        imdbquery += "&title_type=tv_series";
-                    }
-                    if (message.match(/-y\s[1-2][0,8,9]([0-9]){2}/)){
-                        let year = parseInt(message.slice(message.match(/[1-2][0,8,9]([0-9]){2}/).index,message.match(/[1-2][0,8,9]([0-9]){2}/).index+4))
-                        imdbquery += "&release_date=" + year + "-01-01," + year + "-12-31";
-                    }
-                    console.log("Query:" + imdbquery)
-                    // check if bot is not handling another call
-                    needle.get(imdbquery, { headers: { "Accept-Language": "en-US" }}, function(err, res, body) {
-                        const $ = cheerio.load(body);
-                        let results = 0, index = 0, details = "", url = "", out = "", votes = "", year = "";
-                        $('.ipc-metadata-list-summary-item').map((i,card) =>{
-                            if($(card).find('.ipc-title').text().substring($(card).text().indexOf(". ")+2).toLocaleLowerCase('en-us').normalize("NFD").replace(/[\u0300-\u036f]/g, "") == title){
-                                index = i;
-                                results += 1;
+                    let title = message.slice(message.match(/\.imdb\s/).index + 6).trim();
+                    title = title.replace(/\s-(?:m|tv|y(?:\s+\d{4})?)\b.*$/i, "").trim();
+                    const normalizedTitle = title.toLocaleLowerCase('en-us').normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+                    const movieOnly = /(?:^|\s)-m(?:\s|$)/i.test(message);
+                    const tvOnly = /(?:^|\s)-tv(?:\s|$)/i.test(message);
+                    const yearMatch = message.match(/(?:^|\s)-y\s+((?:19|20)\d{2})(?:\s|$)/i);
+                    const year = yearMatch ? parseInt(yearMatch[1], 10) : null;
+                    const suggestionSlug = encodeURIComponent(normalizedTitle.replace(/\s+/g, "_"));
+                    const imdbquery = "https://www.imdb.com/find/?q=" + encodeURIComponent(title);
+                    const suggestionUrl = "https://v2.sg.media-imdb.com/suggestion/titles/t/" + suggestionSlug + ".json";
+
+                    console.log("Query:" + suggestionUrl);
+                    needle.get(suggestionUrl, {
+                        headers: { "Accept-Language": "en-US", "User-Agent": "undertweet/3.0" },
+                        follow: 2,
+                        timeout: 10000
+                    }, function(err, res, body) {
+                        channels[to].running = false;
+
+                        if (err || !res || res.statusCode < 200 || res.statusCode >= 300) {
+                            bot.notice(from, "IMDb search is temporarily unavailable.");
+                            return;
+                        }
+
+                        let response;
+                        try {
+                            response = typeof body === "string" ? JSON.parse(body) : body;
+                        } catch (parseError) {
+                            bot.notice(from, "IMDb search returned an unexpected response.");
+                            return;
+                        }
+
+                        let results = Array.isArray(response && response.d) ? response.d : [];
+                        results = results.filter((item) => {
+                            if (!item || !item.id || !item.l) return false;
+                            if (movieOnly && item.qid !== "movie") return false;
+                            if (tvOnly && item.qid !== "tvSeries" && item.qid !== "tvMiniSeries") return false;
+                            if (year && item.y && parseInt(item.y, 10) !== year) return false;
+                            return true;
+                        });
+
+                        results.sort((a, b) => {
+                            const aTitle = String(a.l).toLocaleLowerCase('en-us').normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+                            const bTitle = String(b.l).toLocaleLowerCase('en-us').normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+                            if (aTitle === normalizedTitle && bTitle !== normalizedTitle) return -1;
+                            if (bTitle === normalizedTitle && aTitle !== normalizedTitle) return 1;
+                            return (a.rank || 0) - (b.rank || 0);
+                        });
+
+                        if (results.length === 0) {
+                            bot.say(to, `No results for '${title}'`);
+                            return;
+                        }
+
+                        results.slice(0, 3).forEach((item) => {
+                            const resultTitle = item.l || title;
+                            const resultYear = item.y ? ` (${item.y})` : "";
+                            const cast = item.s ? ` · ${item.s}` : "";
+                            const url = "https://www.imdb.com/title/" + item.id + "/";
+                            const out = `${resultTitle}${resultYear}${cast} · ${url}`;
+
+                            if (out.length > 350) {
+                                bot.say(to, `${resultTitle}${resultYear}${cast}`);
+                                bot.say(to, url);
+                            } else {
+                                bot.say(to, out);
                             }
                         });
-                        if (results == 0) {
-                            bot.say(to,`No results for '${title}'`);
-                        } else {
-                            $('.ipc-metadata-list-summary-item').map((i, card) => {
-                                if($(card).find('.ipc-title').text().substring($(card).text().indexOf(". ")+2).toLocaleLowerCase('en-us').normalize("NFD").replace(/[\u0300-\u036f]/g, "") == title && index == i ){
-                                    url = "https://imdb.com" + $(card).find('.ipc-title-link-wrapper').attr('href');
-                                    details = "";
-                                    if ($(card).find('.ipc-rating-star--voteCount')){
-                                        votes = $(card).find('.ipc-rating-star--voteCount').text().replace("(","").replace(")","").trim();
-                                    }
-                                    let stars = $(card).find('.ipc-rating-star').text().substring(0, 3) + " ";
-                                    if ($(card).find('.ipc-rating-star').text()) {
-                                        for (i = 0 ; i < 10 ; i += 2) {
-                                            if (i <= parseInt($(card).find('.ipc-rating-star').text())-1){
-                                                stars += colors.yellow("\u2605");
-                                            } else {
-                                                stars += colors.gray("\u2606");
-                                            }
-                                        }
-                                        if (votes != "") {
-                                            stars += ` (${votes} votes)`;
-                                        }
-                                    } else {
-                                        stars = colors.gray("\u2606") + " N/A";
-                                    }
-                                    if ($(card).find('.ipc-html-content-inner-div')){
-                                        details += `"${$(card).find('.ipc-html-content-inner-div').text()}"`;
-                                    }
-                                    // dli-title-metadata-item year time PG
-                                    year = `(${$(card).find('.dli-title-metadata-item').text().substring(0, 4)})`
-                                    out = `${$(card).find('.ipc-title').text().substring($(card).text().indexOf(". ")+2)} ${year} · ${stars} · ${details.replaceAll("|","·")} · ${url}`;
-                                    if (out.length > 350) {
-                                        out = `${$(card).find('.ipc-title').text().substring($(card).text().indexOf(". ")+2)} ${year} · ${stars} · ${details.replaceAll("|","·")}`;
-                                        bot.say(to,out);
-                                        bot.say(to,url);
-                                    } else {
-                                        bot.say(to,out);
-                                    }
-                                    index += 1;
-                                }
-                            }).get();
-                            if (results > 3) {
-                                bot.notice(from,`To view all the results visit: ${imdbquery}`);
-                            }
+
+                        if (results.length > 3) {
+                            bot.notice(from, `To view all the results visit: ${imdbquery}`);
                         }
                     });
-                    channels[to].running = false;
                 } else {
                     bot.notice(from,`@${from} please wait for the current IMDb search to complete.`);
                 }
