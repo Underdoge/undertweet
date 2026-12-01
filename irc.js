@@ -1918,14 +1918,42 @@ bot.on('message', async function(event) {
                             const resultYear = item.y ? ` (${item.y})` : "";
                             const cast = item.s ? ` · ${item.s}` : "";
                             const url = "https://www.imdb.com/title/" + item.id + "/";
-                            const out = `${resultTitle}${resultYear}${cast} · ${url}`;
+                            const contentType = item.qid === "tvSeries" || item.qid === "tvMiniSeries" ? "series" : "movie";
+                            const ratingUrl = `https://v3-cinemeta.strem.io/meta/${contentType}/${item.id}.json`;
 
-                            if (out.length > 350) {
-                                bot.say(to, `${resultTitle}${resultYear}${cast}`);
-                                bot.say(to, url);
-                            } else {
-                                bot.say(to, out);
-                            }
+                            needle.get(ratingUrl, {
+                                headers: { "Accept-Language": "en-US", "User-Agent": "undertweet/3.0" },
+                                follow: 2,
+                                timeout: 10000
+                            }, function(ratingError, ratingResponse, ratingBody) {
+                                let stars = "";
+                                let rating = null;
+
+                                if (!ratingError && ratingResponse && ratingResponse.statusCode >= 200 && ratingResponse.statusCode < 300) {
+                                    try {
+                                        const ratingData = typeof ratingBody === "string" ? JSON.parse(ratingBody) : ratingBody;
+                                        rating = parseFloat(ratingData && ratingData.meta && ratingData.meta.imdbRating);
+                                    } catch (ratingParseError) {
+                                        rating = null;
+                                    }
+                                }
+
+                                if (!isNaN(rating) && rating !== null) {
+                                    const filledStars = Math.round(rating / 2);
+                                    stars = " · " + rating.toFixed(1) + " " +
+                                        colors.yellow("\u2605".repeat(filledStars)) +
+                                        colors.gray("\u2606".repeat(5 - filledStars));
+                                }
+
+                                const out = `${resultTitle}${resultYear}${stars}${cast} · ${url}`;
+
+                                if (out.length > 350) {
+                                    bot.say(to, `${resultTitle}${resultYear}${stars}${cast}`);
+                                    bot.say(to, url);
+                                } else {
+                                    bot.say(to, out);
+                                }
+                            });
                         });
 
                         if (results.length > 3) {
